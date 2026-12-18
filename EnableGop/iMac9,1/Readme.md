@@ -1,0 +1,1 @@
+Repository for video bios files for the iMac9,1 specifically. It will enable the EFI boot picker only on this particular iMac model using a special adopted version of the [EnableGop] developed originally by [Mike Beaton](https://github.com/mikebeaton).
