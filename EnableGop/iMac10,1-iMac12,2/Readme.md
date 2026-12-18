@@ -3,3 +3,5 @@ iMac11,2 and iMac11,3, and finally iMac12m2 and iMac13, specifically. It will en
 using a special adopted version of the [EnableGop] developed originally by [Mike Beaton](https://github.com/mikebeaton).
 
 Please note the iMac10,1 21,5 uses a different display connection (LVDS) and needs a different video BIOS you will find in a different folder.
+
+Please also note that the GCN cards (M4000, M5100, M6000, M6100, W5170M, W6170M, SX7100, W7170M) only service S3 sleep and wake in the 2011 iMacs when using a special iMac firmware, which would also enable IvyBridge support. 
