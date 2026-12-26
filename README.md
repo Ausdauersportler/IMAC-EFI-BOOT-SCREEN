@@ -78,7 +78,9 @@ Thanks to [rthpjm](https://forums.macrumors.com/members/rthpjm.535915/) for find
 
 [m0bil](https://github.com/m0bil) has become the expert for all NVIDIA modifications and probably he should start a similar repository about it and more importantly to this project he is the undisputed master of all iMac firmware modifications.
 
-Finally many thanks to [Mike Beaton](https://github.com/mikebeaton) who developed an EFI driver named [EnableGop](https://github.com/mikebeaton/OpenCorePkg/tree/master/Staging/EnableGop) usable for both MacPro5,1 and modular iMacs as listed above using either Nvidia or AMD graphics cards to enable the EFI boot picker. I had to modify this driver a little bit to make it work on the older (LVDS) iMac9,1 model. This change has not been included into the EnableGop source tree and you need to get the driver named EnableGop91 compiled from this page. It works as desigend, with AMD and likely with NVIDIA cards as well.
+Many thanks to [Mike Beaton](https://github.com/mikebeaton) who developed an EFI driver named [EnableGop](https://github.com/mikebeaton/OpenCorePkg/tree/master/Staging/EnableGop) usable for both MacPro5,1 and modular iMacs as listed above using either Nvidia or AMD graphics cards to enable the EFI boot picker. I had to modify this driver a little bit to make it work on the older (LVDS) iMac9,1 model. This change has not been included into the EnableGop source tree and you need to get the driver named EnableGop91 compiled from this page. It works as desigend, with AMD and likely with NVIDIA cards as well.
+
+Finally thanks to [protocold](https://github.com/protocold) who started in 2026 to collect some loose ends and finally managed to modify the iMac12, 2 firmware to support [IvyBridge](https://github.com/protocold/imac12x-ivy-firmware). During our conversation I could persuade him to tackle the GCN sleep/wake problem (he owned a W5170M and a M5100, too), and he added S3 sleep support for GCN cards in iMac12,2 models. So far only a W6170M in my iMac12,2 (IvyBridge 3570), a W5170M in one iMac12,1 (SandyBridge), and the M5100 in iMac12,2 (IvyBridge 3470) have been tested. 
 
 ## Support
 
