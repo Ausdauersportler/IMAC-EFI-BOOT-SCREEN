@@ -9,8 +9,10 @@ Usage::
 
     python3 cli.py INPUT OUTPUT [--dry-run] [--json]
     python3 cli.py INPUT --dry-run [--json]
+    python3 cli.py INPUT --check-fit [--json]
 
-``OUTPUT`` is optional only for a dry run.  Existing output paths are always
+``--check-fit`` checks an already-inserted ROM and never writes output.
+``OUTPUT`` is optional for a dry run.  Existing output paths are always
 refused; there is intentionally no overwrite/``--force`` mode.  A successful
 write uses a temporary file in the output parent followed by an atomic
 no-replace hard-link publication. The input is always opened read-only.
@@ -25,6 +27,7 @@ stderr.
 from __future__ import annotations
 
 import argparse
+from dataclasses import asdict
 import hashlib
 import json
 import os
@@ -34,8 +37,9 @@ import tempfile
 from typing import Any, Dict, List, Optional, Sequence
 
 try:  # Support both direct script execution and package-style imports.
-    from . import relocate
+    from . import fit, relocate
 except ImportError:  # pragma: no cover - exercised by direct script imports
+    import fit
     import relocate
 
 
@@ -69,12 +73,17 @@ def _build_parser() -> argparse.ArgumentParser:
         "output",
         metavar="OUTPUT",
         nargs="?",
-        help="output image path (required unless --dry-run is used)",
+        help="output image path (required for writes)",
     )
     parser.add_argument(
         "--dry-run",
         action="store_true",
         help="perform planning/relocation in memory without writing an output file",
+    )
+    parser.add_argument(
+        "--check-fit",
+        action="store_true",
+        help="check final EFI image bounds without stripping or writing",
     )
     parser.add_argument(
         "--json",
@@ -474,6 +483,25 @@ def _emit_report(report: Dict[str, Any], as_json: bool, *, error: bool) -> None:
     print("\n".join(lines), file=stream)
 
 
+def _check_fit(input_path: Path, json_report: bool) -> int:
+    try:
+        result = fit.evaluate_fit(_read_input(input_path))
+    except OSError as exc:
+        result = fit.FitResult("unsupported", reasons=(str(exc),))
+    exit_code = EXIT_SUCCESS if result.status == "fits" else EXIT_FAILURE
+    if json_report:
+        report = dict(asdict(result), input=str(input_path), exit_code=exit_code, output_written=False)
+        _emit_report(report, True, error=bool(exit_code))
+    else:
+        stream = sys.stderr if exit_code else sys.stdout
+        ends = ", ".join(f"0x{end:x}" for end in result.efi_image_end_offsets)
+        print(f"status: {result.status}", f"limit: 0x{result.limit:x}",
+              f"EFI image end offsets: {ends or 'none'}", sep="\n", file=stream)
+        for reason in result.reasons:
+            print(f"reason: {reason}", file=stream)
+    return exit_code
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     """Run the CLI and return its process exit status.
 
@@ -485,7 +513,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     arguments = list(argv) if argv is not None else list(sys.argv[1:])
     try:
         args = parser.parse_args(arguments)
-        if args.output is None and not args.dry_run:
+        if args.check_fit and (args.output is not None or args.dry_run):
+            parser.error("--check-fit cannot be combined with OUTPUT or --dry-run")
+        if not args.check_fit and args.output is None and not args.dry_run:
             parser.error("OUTPUT is required unless --dry-run is used")
     except SystemExit as exc:
         # Returning the status keeps main() testable while preserving normal
@@ -508,6 +538,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return exit_code
 
     input_path = Path(args.input)
+    if args.check_fit:
+        return _check_fit(input_path, args.json_report)
     output_path = Path(args.output) if args.output is not None else None
     report = _new_report(input_path, output_path, args.dry_run)
     exit_code = EXIT_SUCCESS

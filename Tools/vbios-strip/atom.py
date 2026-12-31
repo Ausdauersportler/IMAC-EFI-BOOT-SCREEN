@@ -2,8 +2,8 @@
 
 The parser handles the common ATOM table header, the revision 1/2 ROM header
 prefix, and proven master-list layouts consisting of a common header followed
-by USHORT table offsets.  It does not interpret table-specific bytecode or
-guess at undocumented pointer formats.  All returned offsets are absolute
+by USHORT table offsets. Nested payloads are checked for known relocation
+semantics. All returned offsets are absolute
 input offsets; raw pointer values and their base are retained separately for
 later relocation planning.
 """
@@ -12,9 +12,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import struct
-from typing import Optional, Tuple, Iterable
+from typing import AbstractSet, Optional, Tuple, Iterable
 
 try:  # Support both package-style and direct imports from this directory.
+    from . import atom_payload
     from .rom import (
         PCIR_SIGNATURE,
         FieldSpan,
@@ -23,6 +24,7 @@ try:  # Support both package-style and direct imports from this directory.
         UnsupportedFormat,
     )
 except ImportError:  # pragma: no cover - exercised by direct test imports
+    import atom_payload
     from rom import (
         PCIR_SIGNATURE,
         FieldSpan,
@@ -41,10 +43,8 @@ ATOM_MASTER_ENTRY_SIZE = 2
 _SUPPORTED_ROM_FORMAT_REVISIONS = frozenset((1, 2))
 # Revisions 1 and 2 of the USHORT master-list container are supported.
 # RX5500XT supplied read-only validation for revision 2, content revision 1.
-# Nested table revisions are tracked separately and never inferred here.
+# Nested table revisions are validated separately.
 _SUPPORTED_MASTER_FORMAT_REVISIONS = frozenset((1, 2))
-# No table-specific nested content layout is proven in Phase 1.  Common
-# headers are parsed for metadata, but nested content is never called supported.
 
 # Exception aliases keep the two parser modules pleasant to use together.
 AtomParseError = ParseError
@@ -505,6 +505,7 @@ def _parse_master(
     kind: str,
     rom_base: int,
     image_span: Optional[Span],
+    data_indices: AbstractSet[int] = frozenset(),
 ) -> AtomMasterTable:
     if kind not in ("command", "data"):
         raise ValueError("ATOM master-table kind must be 'command' or 'data'")
@@ -549,15 +550,22 @@ def _parse_master(
         )
         assert target is not None
         nested_header = _parse_common(reader, target, boundary=boundary)
-        # The declared structure extent is bounds-checked and retained as
-        # metadata, but no table-specific bytecode or pointer layout is inferred.
-        supported = False
-        reason = (
-            "unsupported nested ATOM table content revision "
-            f"format=0x{nested_header.format_revision:02x}, "
-            f"content=0x{nested_header.content_revision:02x}; "
-            "table-specific layout not proven"
-        )
+        payload = reader.data[target : nested_header.span.end]
+        version = nested_header.version
+        reason = None
+        try:
+            if len(payload) == ATOM_COMMON_HEADER_SIZE:
+                raise atom_payload.UnsupportedPayload("common header only")
+            if kind == "command":
+                atom_payload.validate_command(payload, version, table_count, data_indices)
+            else:
+                atom_payload.validate_data(payload, index, version)
+        except atom_payload.UnsupportedPayload as exc:
+            reason = (
+                "unsupported nested ATOM table content revision "
+                f"format=0x{version[0]:02x}, content=0x{version[1]:02x}; "
+                f"{exc}; table-specific layout not proven"
+            )
         entries.append(
             AtomTableReference(
                 kind=kind,
@@ -568,8 +576,7 @@ def _parse_master(
                 length=None,
                 pointer_location=FieldSpan(entry_offset, 2),
                 length_location=None,
-                # Use the declared structure size as the protected extent;
-                # table-specific contents remain separately unsupported.
+                # Use the declared structure size as the protected extent.
                 target_span=Span(
                     target,
                     target + nested_header.structure_size,
@@ -578,7 +585,7 @@ def _parse_master(
                 header=nested_header,
                 format_revision=nested_header.format_revision,
                 content_revision=nested_header.content_revision,
-                supported=supported,
+                supported=reason is None,
                 unsupported_reason=reason,
             )
         )
@@ -615,7 +622,8 @@ def parse_master_table(
     """Parse a command or data USHORT master list.
 
     Both container kinds use the same bounds-checked layout.  Nested table
-    declared extents are retained; contents and pointer semantics are not inferred.
+    declared extents are retained. Data-slot-dependent commands require
+    parsing both masters with :func:`parse_atom_rom`.
     """
 
     reader = _Reader(data, limit)
@@ -743,7 +751,7 @@ def parse_atom_rom(
 
     If ``header_offset`` is omitted, exactly one structurally validated header
     must be discovered.  Zero command/data pointers mean that the corresponding
-    master list is absent.  Nested table contents are not interpreted.
+    master list is absent. Nested payloads are validated without executing them.
     """
 
     reader = _Reader(data, limit)
@@ -768,18 +776,10 @@ def parse_atom_rom(
         reader, header_offset, rom_base=rom_base, image_span=span
     )
     command_master = None
-    if header.command_table_target is not None:
-        command_master = _parse_master(
-            reader,
-            header.command_table_target,
-            kind="command",
-            rom_base=rom_base,
-            image_span=span,
-        )
     data_master = None
     if (
-        command_master is not None
-        and header.data_table_target == command_master.offset
+        header.command_table_target is not None
+        and header.data_table_target == header.command_table_target
     ):
         raise UnsupportedFormat("ATOM command and data masters share one offset", header_offset)
     if header.data_table_target is not None:
@@ -789,6 +789,16 @@ def parse_atom_rom(
             kind="data",
             rom_base=rom_base,
             image_span=span,
+        )
+    if header.command_table_target is not None:
+        data_indices = frozenset(entry.index for entry in data_master.entries) if data_master else frozenset()
+        command_master = _parse_master(
+            reader,
+            header.command_table_target,
+            kind="command",
+            rom_base=rom_base,
+            image_span=span,
+            data_indices=data_indices,
         )
     references = tuple(
         reference

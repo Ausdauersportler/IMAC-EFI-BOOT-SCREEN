@@ -538,6 +538,35 @@ def parse_pci_rom(data: object, *, start: int = 0, limit: Optional[int] = None) 
     )
 
 
+def scan_trailing_images(data: object, parsed: RomParseResult) -> Tuple[Tuple[PciImage, ...], Tuple[str, ...]]:
+    """Identify aligned, standalone EFI images after PCIR chain termination."""
+    tail_start = parsed.tail_start
+    if not parsed.images or tail_start is None:
+        return (), ()
+    reader = _Reader(data, parsed.data_length)
+    alignment_base = parsed.images[0].start
+    first = tail_start + ((alignment_base - tail_start) % PCI_IMAGE_UNIT)
+    found = []
+    reasons = []
+    covered_until = tail_start
+    for start in range(first, reader.limit, PCI_IMAGE_UNIT):
+        if start < covered_until or reader.data[start : start + 2] != PCI_ROM_SIGNATURE:
+            continue
+        try:
+            image = _parse_pci_image(reader, start, len(parsed.images) + len(found))
+        except ParseError as exc:
+            if start == tail_start:
+                reasons.append(f"trailing PCI signature is malformed: {exc}")
+            continue
+        if not image.is_last:
+            reasons.append(f"PCI image at 0x{start:x} follows PCIR termination but is not last")
+        if not image.is_efi:
+            reasons.append(f"non-EFI PCI image at 0x{start:x} follows PCIR termination")
+        found.append(image)
+        covered_until = image.end
+    return tuple(found), tuple(reasons)
+
+
 def parse_vbios(
     data: object,
     *,
@@ -626,6 +655,7 @@ __all__ = [
     "parse_pcir",
     "parse_pci_image",
     "parse_pci_rom",
+    "scan_trailing_images",
     "parse_vbios",
     "parse_rom",
     "parse_option_rom",
