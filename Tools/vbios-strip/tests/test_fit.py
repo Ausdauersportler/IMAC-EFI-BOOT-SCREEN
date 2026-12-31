@@ -2,6 +2,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
 from pathlib import Path
+import struct
 from tempfile import TemporaryDirectory
 import unittest
 
@@ -53,6 +54,39 @@ class FitTests(unittest.TestCase):
         result = fit.evaluate_fit(final)
         self.assertEqual(result.status, "does-not-fit")
         self.assertEqual(result.efi_image_end_offsets, (*before.efi_image_end_offsets, 0x20200))
+
+    def test_truncated_standalone_image_after_padding_is_unsupported(self):
+        raw = make_final_rom(0x20000, suffix=0x600)
+        start = 0x20400
+        raw[start:start + 2] = b"\x55\xaa"
+        self.assertEqual(fit.evaluate_fit(raw).status, "fits")
+        put_pci_image(raw, start, units=2, code_type=3, last=True)
+        result = fit.evaluate_fit(raw)
+        self.assertEqual(result.status, "unsupported")
+        self.assertIn("truncated PCI image", result.reasons[0])
+
+    def test_malformed_efi_wrappers_in_chain_or_after_padding(self):
+        for trailing in (False, True):
+            for field, value, reason in (
+                (2, 0, "EFI initialization size"),
+                (4, 0, "EFI signature"),
+                (0x0C, 2, "EFI compression type"),
+                (0x16, 0x17, "EFI image header offset"),
+                (0x16, 0x40, "EFI image header offset"),
+                (0x16, 0x200, "EFI image header offset"),
+            ):
+                with self.subTest(trailing=trailing, field=field, value=value):
+                    if trailing:
+                        raw = make_final_rom(0x20000, suffix=0x600)
+                        start = 0x20400
+                        put_pci_image(raw, start, units=1, code_type=3, last=True)
+                    else:
+                        raw = make_final_rom(0xA00)
+                        start = 0x800
+                    struct.pack_into("<H", raw, start + field, value)
+                    result = fit.evaluate_fit(raw)
+                    self.assertEqual(result.status, "unsupported")
+                    self.assertIn(reason, result.reasons[0])
 
     def test_malformed_empty_and_ambiguous_images(self):
         ambiguous = make_final_rom(0x20000, suffix=512)
