@@ -490,8 +490,10 @@ def validate_efi_header(data: object, image: PciImage) -> None:
     if reader.u16(start + 0x0C, "EFI compression type") not in (0, 1):
         raise ParseError("unsupported EFI compression type", start + 0x0C)
     payload = start + reader.u16(start + 0x16, "EFI image header offset")
-    if not max(image.header_span.end, image.pcir.span.end) <= payload < initialization_end:
+    if not image.header_span.end <= payload < initialization_end:
         raise ParseError("EFI image header offset is outside its payload bounds", start + 0x16)
+    if image.pcir.span.start <= payload < image.pcir.span.end:
+        raise ParseError("EFI image header offset overlaps the PCIR structure", start + 0x16)
 
 
 def _make_trailing_span(reader: _Reader, images: Tuple[PciImage, ...]) -> Tuple[Tuple[TrailingSpan, ...], str, Tuple[str, ...]]:

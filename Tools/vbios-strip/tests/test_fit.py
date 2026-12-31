@@ -32,6 +32,16 @@ class FitTests(unittest.TestCase):
         self.assertEqual((over.status, over.max_efi_end), ("does-not-fit", 0x20200))
         self.assertTrue(over.reasons)
 
+    def test_efi_payload_can_precede_pcir(self):
+        raw = bytearray(0x200)
+        put_pci_image(raw, 0, pcir_relative=0x180, units=1, code_type=3, last=True)
+        struct.pack_into("<H", raw, 0x16, 0x20)
+        raw[0x20:0x22] = b"MZ"
+        result = fit.evaluate_fit(raw)
+        self.assertEqual(result.status, "fits")
+        self.assertEqual(result.efi_image_end_offsets, (0x200,))
+        self.assertEqual(result.reasons, ())
+
     def test_trailing_data_does_not_count_but_a_trailing_efi_image_does(self):
         raw = make_final_rom(0x20000, suffix=0x10000)
         raw[0x2FFFF] = 0x33
@@ -72,7 +82,9 @@ class FitTests(unittest.TestCase):
                 (4, 0, "EFI signature"),
                 (0x0C, 2, "EFI compression type"),
                 (0x16, 0x17, "EFI image header offset"),
+                (0x16, 0x19, "EFI image header offset"),
                 (0x16, 0x40, "EFI image header offset"),
+                (0x16, 0x57, "EFI image header offset"),
                 (0x16, 0x200, "EFI image header offset"),
             ):
                 with self.subTest(trailing=trailing, field=field, value=value):
