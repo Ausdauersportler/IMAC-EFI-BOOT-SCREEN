@@ -480,15 +480,7 @@ def _check_cut(layout_: _CutLayout, plan: layout.LayoutPlan) -> None:
 
 
 def _check_nested_tables(layout_: _CutLayout) -> None:
-    """Refuse unproven nested payload semantics during an actual relocation.
-
-    The existing parser proves only the common header and declared extent.  A
-    planned cut can move legacy content and therefore can affect unknown
-    internal references in a nested table with payload bytes.  There is no
-    proven rule in the existing parser/documentation for those references, so
-    the safe Phase 3 behavior is refusal.  Header-only synthetic tables are
-    explicitly allowed; their four bytes contain no table-specific payload.
-    """
+    """Recheck raw nested extents and refuse payloads the parser did not prove."""
 
     for reference in layout_.graph.references:
         if not _is_nested_table(reference):
@@ -503,11 +495,9 @@ def _check_nested_tables(layout_: _CutLayout) -> None:
             raise _Unsafe(
                 f"nested ATOM table {reference.name} span does not match its raw structure size"
             )
-        if span.length > _ATOM_COMMON_HEADER_SIZE:
+        if reference.unsupported_reason and not _is_header_only_nested_table(reference):
             raise _Unsafe(
-                f"nested ATOM table {reference.name} has bytes beyond its "
-                "four-byte common header; internal pointer/bytecode semantics "
-                "are not proven and relocation could affect them"
+                f"nested ATOM table {reference.name}: {reference.unsupported_reason}"
             )
 
 
@@ -767,10 +757,7 @@ def _relocate_planned(raw: bytes, plan: layout.LayoutPlan) -> RelocationResult:
         records = []
         seen_sources = set()
         for reference in layout_.graph.references:
-            # A nested payload is never interpreted.  Header-only nested
-            # tables retain their parser warning but are safe to relocate as
-            # common-header-only synthetic structures.
-            if reference.unsupported_reason and not _is_header_only_nested_table(reference):
+            if reference.unsupported_reason and not _is_nested_table(reference):
                 raise _Unsafe(
                     f"reference {reference.name} has unsupported semantics: "
                     f"{reference.unsupported_reason}"

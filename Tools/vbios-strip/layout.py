@@ -754,58 +754,17 @@ def _find_trailing_images(
     data: bytes,
     parsed: rom.RomParseResult,
 ) -> Tuple[rom.PciImage, ...]:
-    """Identify structurally valid PCI images in the preserved suffix.
-
-    The PCIR last-indicator terminates the *chain*.  A valid image after that
-    point is retained as trailing data, not silently added to the chain.  A
-    non-last or non-EFI image there makes termination ambiguous and is
-    refused.  Candidates are 512-byte aligned relative to the first image;
-    malformed signatures elsewhere in the suffix are ordinary trailing data.
-    """
-
-    if not parsed.images or parsed.tail_start is None:
-        return ()
-    tail_start = parsed.tail_start
-    limit = parsed.data_length
-    alignment_base = parsed.images[0].start
-    first = tail_start + ((alignment_base - tail_start) % CUT_ALIGNMENT)
-    found = []
-    covered_until = tail_start
-    index = len(parsed.images)
-    for start in range(first, limit, CUT_ALIGNMENT):
-        if start < covered_until:
-            continue
-        if data[start : start + 2] != rom.PCI_ROM_SIGNATURE:
-            continue
-        try:
-            image = rom.parse_pci_image(data, start, index=index, limit=limit)
-        except rom.ParseError as exc:
-            if start == tail_start:
-                builder.fail(f"trailing PCI signature is malformed: {exc}")
-            continue
-        index += 1
-        if image.end > limit:
-            continue
-        if found and image.start < covered_until:
-            builder.fail("overlapping PCI images in preserved trailing region")
-            continue
-        if not image.is_last:
-            builder.fail(
-                f"PCI image at 0x{start:x} follows PCIR termination but is not last"
-            )
-        if not image.is_efi:
-            builder.fail(
-                f"non-EFI PCI image at 0x{start:x} follows PCIR termination"
-            )
-        found.append(image)
-        covered_until = image.end
+    found, reasons = rom.scan_trailing_images(data, parsed)
+    for reason in reasons:
+        builder.fail(reason)
+    for image in found:
         builder.structure(
             f"trailing-image-{image.index}-efi" if image.is_efi else f"trailing-image-{image.index}",
             "trailing-efi-image" if image.is_efi else "trailing-pci-image",
             image.image_span,
             boundary=True,
         )
-    return tuple(found)
+    return found
 
 
 def _make_context(

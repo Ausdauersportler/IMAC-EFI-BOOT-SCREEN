@@ -43,7 +43,12 @@ def put_pci_image(
     revision: int = 0,
 ) -> int:
     buffer[start : start + 2] = b"\x55\xaa"
-    buffer[start + 0x02] = units
+    if code_type == 3:
+        struct.pack_into("<HIHHH", buffer, start + 2, units, 0x0EF1, 11, 0x8664, 0)
+        payload = pcir_relative + (0x1C if revision == 3 else 0x18)
+        struct.pack_into("<H", buffer, start + 0x16, payload)
+    else:
+        buffer[start + 0x02] = units
     struct.pack_into("<H", buffer, start + 0x18, pcir_relative)
     put_pcir(
         buffer,

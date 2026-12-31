@@ -477,6 +477,25 @@ def parse_pci_image(
     return _parse_pci_image(_Reader(data, limit), start, index)
 
 
+def validate_efi_header(data: object, image: PciImage) -> None:
+    """Check the EFI option-ROM wrapper, not its executable contents."""
+    reader = _Reader(data, image.end)
+    start = image.start
+    reader.check(start, PCI_ROM_HEADER_SIZE, "EFI option-ROM header")
+    if reader.data[start + 4 : start + 8] != b"\xf1\x0e\x00\x00":
+        raise ParseError("invalid EFI signature", start + 4)
+    initialization_end = start + reader.u16(start + 2, "EFI initialization size") * PCI_IMAGE_UNIT
+    if not image.pcir.span.end <= initialization_end <= image.end:
+        raise ParseError("EFI initialization size is outside its PCI image bounds", start + 2)
+    if reader.u16(start + 0x0C, "EFI compression type") not in (0, 1):
+        raise ParseError("unsupported EFI compression type", start + 0x0C)
+    payload = start + reader.u16(start + 0x16, "EFI image header offset")
+    if not image.header_span.end <= payload < initialization_end:
+        raise ParseError("EFI image header offset is outside its payload bounds", start + 0x16)
+    if image.pcir.span.start <= payload < image.pcir.span.end:
+        raise ParseError("EFI image header offset overlaps the PCIR structure", start + 0x16)
+
+
 def _make_trailing_span(reader: _Reader, images: Tuple[PciImage, ...]) -> Tuple[Tuple[TrailingSpan, ...], str, Tuple[str, ...]]:
     last = images[-1]
     if not last.is_efi:
@@ -536,6 +555,40 @@ def parse_pci_rom(data: object, *, start: int = 0, limit: Optional[int] = None) 
         trailing_status=trailing_status,
         unsupported_reasons=reasons,
     )
+
+
+def scan_trailing_images(data: object, parsed: RomParseResult) -> Tuple[Tuple[PciImage, ...], Tuple[str, ...]]:
+    """Identify aligned, standalone EFI images after PCIR chain termination."""
+    tail_start = parsed.tail_start
+    if not parsed.images or tail_start is None:
+        return (), ()
+    reader = _Reader(data, parsed.data_length)
+    alignment_base = parsed.images[0].start
+    first = tail_start + ((alignment_base - tail_start) % PCI_IMAGE_UNIT)
+    found = []
+    reasons = []
+    covered_until = tail_start
+    for start in range(first, reader.limit, PCI_IMAGE_UNIT):
+        if start < covered_until or reader.data[start : start + 2] != PCI_ROM_SIGNATURE:
+            continue
+        try:
+            image = _parse_pci_image(reader, start, len(parsed.images) + len(found))
+        except ParseError as exc:
+            pcir_pointer = start + 0x18
+            has_pcir = False
+            if pcir_pointer + 2 <= reader.limit:
+                pcir = start + reader.u16(pcir_pointer, "trailing PCI data structure pointer")
+                has_pcir = reader.data[pcir : pcir + len(PCIR_SIGNATURE)] == PCIR_SIGNATURE
+            if start == tail_start or has_pcir:
+                reasons.append(f"trailing PCI signature is malformed: {exc}")
+            continue
+        if not image.is_last:
+            reasons.append(f"PCI image at 0x{start:x} follows PCIR termination but is not last")
+        if not image.is_efi:
+            reasons.append(f"non-EFI PCI image at 0x{start:x} follows PCIR termination")
+        found.append(image)
+        covered_until = image.end
+    return tuple(found), tuple(reasons)
 
 
 def parse_vbios(
@@ -625,7 +678,9 @@ __all__ = [
     "RomParseResult",
     "parse_pcir",
     "parse_pci_image",
+    "validate_efi_header",
     "parse_pci_rom",
+    "scan_trailing_images",
     "parse_vbios",
     "parse_rom",
     "parse_option_rom",

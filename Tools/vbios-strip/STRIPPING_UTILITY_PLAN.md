@@ -3,7 +3,7 @@
 ## Confirmed scope
 
 - Python 3 standard library only
-- Utility directory: `Tools/vbios-strip/` (dedicated directory; Phases 1–4 implemented with conservative real-ROM refusals, Phases 5–6 pending)
+- Utility directory: `Tools/vbios-strip/` (Phases 1–6 implemented)
 - Strip-only utility; EFI driver insertion remains separate
 - Compact only the removable legacy VGA span; preserve all non-cut data
 - Never flash hardware
@@ -70,7 +70,7 @@ If there are multiple plausible VGA spans, unsupported image types, overlapping 
 
 Phase 2 checkpoint: 64 tests passed at that stage. Read-only GOP planning produces cuts beginning at `0x400` for W5170M, M5100 Elpida, and W6170M. WX4130 returns `no-cut-needed`: its first required post-header structure starts at `0x300`, before the aligned `0x400` candidate, and its derived EnableGop image leaves the legacy section byte-identical. The planner does not advance past required ATOM tables or cut later `0xFF` padding.
 
-## Phase 3 — Compact the removable span and preserve trailing offsets (implemented with conservative refusal)
+## Phase 3 — Compact the removable span and preserve trailing offsets (implemented)
 
 Let `tail_start` be the structurally identified start of the trailing region after the last EFI image, and let `legacy_end` be the end of the PCI image containing the cut. For a cut span `[cut_start, cut_end)`, require `cut_start < cut_end <= legacy_end <= tail_start`. Let `d = cut_end - cut_start`, `p = d mod 512`, and `q = d - p`.
 
@@ -107,7 +107,7 @@ Recompute every checksum whose coverage changes, including the legacy ROM checks
 
 **Critical invariant:** all non-cut data is preserved, the preserved trailing region remains at its original offsets, and no stale pointer remains in relocated content except the explicitly documented EFI-only legacy initialization entry-point exception. Final EFI fit is evaluated only in the whole-process stage.
 
-Phase 3 status: relocation, region-specific pointer updates, PCI/PCIR length updates, legacy checksum repair, preserved-suffix checks, and PCI-chain re-parsing are implemented. Supplied plans are revalidated against a fresh input graph, including preamble, requested-cut, raw length, x86 metadata, and nested-span consistency. Synthetic relocation tests pass. The real W5170M, M5100 Elpida, and W6170M images currently return `unsupported` without output because payload-bearing nested ATOM tables have unproven internal pointer/bytecode semantics; WX4130 returns `no-cut-needed`. No best-effort strip output is produced; a generic `no-cut-needed` result remains an unchanged no-op.
+Phase 3 status: relocation, region-specific pointer updates, PCI/PCIR length updates, legacy checksum repair, preserved-suffix checks, and PCI-chain re-parsing are implemented. Supplied plans are revalidated against a fresh input graph. Nested command streams are decoded from the command header; relative control-flow targets and master indices are bounds-checked, and a ROM-base data-block selection or unknown instruction is refused. Nested data tables are checked against known index/revision layouts, including the zero-filled form of the hidden slot. Unproven nested payloads still prevent relocation. A `no-cut-needed` result remains an unchanged no-op.
 
 ## Phase 4 — Safe CLI and output behavior (implemented)
 
@@ -135,20 +135,20 @@ No best-effort output should be written after a safety refusal.
 
 Phase 4 status: the CLI supports read-only input, alias/collision refusal, dry-run, JSON reports, atomic no-replace output, cleanup, and the documented exit codes. Failed non-dry-run writes clear actual-output hash metadata. The current full suite passes 97 tests, including synthetic end-to-end CLI and relocation cases.
 
-## Phase 5 — Validation against the confirmed test set
+## Phase 5 — Validation against the confirmed test set (implemented)
 
 Reference images and expected results belong **only in tests**, not in runtime logic.
 
 | Fixture | Test-only oracle |
 |---|---|
-| W5170M | Cut `0x9a00` bytes; command/data pointers `0x9d76`/`0x9e1c` become `0x0376`/`0x041c` |
-| M5100 Elpida | Cut `0x9e00` bytes; pointers `0xa174`/`0xa21a` become `0x0374`/`0x041a` |
-| W6170M | Cut `0x9e00` bytes; pointers `0xa10e`/`0xa1b4` become `0x030e`/`0x03b4` |
+| W5170M | Cut `[0x400, 0x9d76)`; command/data pointers `0x9d76`/`0x9e1c` become `0x0400`/`0x04a6` |
+| M5100 Elpida | Cut `[0x400, 0xa174)`; pointers `0xa174`/`0xa21a` become `0x0400`/`0x04a6` |
+| W6170M | Cut `[0x400, 0xa10e)`; pointers `0xa10e`/`0xa1b4` become `0x0400`/`0x04a6`; hidden slot `0x22` is preserved |
 | WX4130 | No-strip control; legacy layout remains unchanged |
 | WX4150 variants | Excluded from initial strip validation; no variant-specific runtime rules are assumed |
 | RX480 variants | Excluded from initial strip validation; existing derived images are not golden strip outputs |
 
-The EnableGop-derived images also contain insertion changes, so tests must compare against an independently constructed **strip-only** expected image, not against the complete derived image.
+The EnableGop-derived images shorten the legacy image by `0x9a00`, `0x9e00`, and `0x9e00`, respectively, but also change the legacy preamble and, for W6170M, the Object_Info table. Their table offsets would require replacing bytes before `0x400`. The strip-only utility preserves that prefix and uses the Phase 2 structural cuts and Phase 3 padding instead. `tests/test_fixtures.py` independently constructs each expected strip-only image and verifies full byte equality, reparsing, the legacy checksum, fixed trailing offsets, and an unchanged second pass.
 
 Additional tests should cover:
 
@@ -171,9 +171,9 @@ Additional tests should cover:
 
 For WX4130, and for any already stripped image, the expected stripper behavior is a successful `no-cut-needed` report with unchanged output when no cut is needed. Final EFI fit is evaluated in Phase 6. Running the utility a second time must not remove additional data.
 
-## Phase 6 — Final whole-process EFI fit evaluation
+## Phase 6 — Final whole-process EFI fit evaluation (implemented)
 
-After insertion, identify every EFI image in the final ROM. Every EFI image must end at or below `LIMIT`. If any EFI image crosses or exceeds `LIMIT`, return `does-not-fit`, fail the whole process, and write or flash no final output. The fixed-offset trailing-region rule is independent of this EFI fit check; preserved trailing data does not count toward EFI fit.
+After insertion, run `python3 cli.py CANDIDATE.rom --check-fit [--json]` on the staged final ROM before publishing it. The check is read-only and does not strip or insert. It reports each structurally identified EFI image end, including standalone EFI images after PCIR chain termination. Every EFI image must end at or below `LIMIT`. If any EFI image ends above `LIMIT`, the result is `does-not-fit`; malformed or ambiguous images return `unsupported`. Exit status is 0 for `fits`, 1 for either refusal. The fixed-offset trailing-region rule is independent of this EFI fit check; trailing data that is not an EFI image does not count.
 
 Tests for this stage cover exact fit at `LIMIT`, an EFI image crossing or exceeding it, and an already stripped intermediate image whose final inserted EFI result is over-limit.
 
